@@ -1,0 +1,80 @@
+-- Copyright 2026 The qrcode-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod Bits ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, Err, Ok, [], ℕ, refl, ◌∷◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌++◌, ◌≡◌, ◌≤◌
+from std.List use append-nil, append_assoc
+from native.List use drop, get_elem?, length, lengths
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, is_nil
+from RattleGenerated.Prelude use None, Some
+from std.Path use ap, sym, ◌∙◌
+from Rattle.qrcode.specs use to_bits, header, length_bits, numeric, digit, alphanumeric, alphanumeric_digit
+
+pub to_bits_next : (k j x : ℕ) → j ≡ k - 1 → 0 < k → to_bits k x ≡ [ x / 2 ^ j % 2 ] ++ to_bits j x
+to_bits_next zero j x _ pos = absurd (omega pos)
+to_bits_next (suc k) j x e _ =
+    let same : j ≡ k = omega e in
+    rw same refl
+
+pub indicator : (m : ℕ) → m < 4 → 1 * 2 ^ m % 2 ^ 64 ≡ 2 ^ m
+indicator zero _ = refl
+indicator (suc zero) _ = refl
+indicator (suc (suc zero)) _ = refl
+indicator (suc (suc (suc zero))) _ = refl
+indicator (suc (suc (suc (suc m)))) wrong = absurd (omega wrong)
+
+pub drop_all : (xs : List ℕ) (k : ℕ) → length xs ≤ k → drop k xs ≡ []
+drop_all xs k enough = is_nil (drop k xs) (grind (lengths, enough))
+
+pub alnum_two : (xs : List ℕ) (i a b n : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b
+    → n ≡ alphanumeric_digit a * 45 + alphanumeric_digit b
+    → alphanumeric (drop i xs) ≡ to_bits 11 n ++ alphanumeric (drop (i + 2) xs)
+alnum_two xs i a b n first second value =
+    let d1 = drop_next xs i first in
+    let d2 = drop_next xs (i + 1) second in
+    let e : i + 1 + 1 ≡ i + 2 = omega in
+    rw (d1, d2, e, value) refl
+
+pub alnum_one : (xs : List ℕ) (i a n : ℕ)
+    → get_elem? xs i ≡ Some a → length xs ≤ i + 1 → n ≡ alphanumeric_digit a
+    → alphanumeric (drop i xs) ≡ to_bits 6 n ++ alphanumeric (drop (i + 1) xs)
+alnum_one xs i a n first last value =
+    let d1 = drop_next xs i first in
+    let empty = drop_all xs (i + 1) last in
+    rw (d1, empty, value) (sym (append-nil (to_bits 6 (alphanumeric_digit a))))
+
+pub numeric_three : (xs : List ℕ) (i a b c n : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b → get_elem? xs (i + 2) ≡ Some c
+    → n ≡ digit a * 100 + digit b * 10 + digit c
+    → numeric (drop i xs) ≡ to_bits 10 n ++ numeric (drop (i + 3) xs)
+numeric_three xs i a b c n first second third value =
+    let d1 = drop_next xs i first in
+    let d2 = drop_next xs (i + 1) second in
+    let e2 : i + 1 + 1 ≡ i + 2 = omega in
+    let d3 = drop_next xs (i + 2) third in
+    let e3 : i + 2 + 1 ≡ i + 3 = omega in
+    rw (d1, d2, e2, d3, e3, value) refl
+
+pub numeric_two : (xs : List ℕ) (i a b n : ℕ)
+    → get_elem? xs i ≡ Some a → get_elem? xs (i + 1) ≡ Some b → length xs ≤ i + 2
+    → n ≡ digit a * 10 + digit b
+    → numeric (drop i xs) ≡ to_bits 7 n ++ numeric (drop (i + 2) xs)
+numeric_two xs i a b n first second last value =
+    let d1 = drop_next xs i first in
+    let d2 = drop_next xs (i + 1) second in
+    let e : i + 1 + 1 ≡ i + 2 = omega in
+    let empty = drop_all xs (i + 2) last in
+    rw (d1, d2, e, empty, value) (sym (append-nil (to_bits 7 (digit a * 10 + digit b))))
+
+pub numeric_one : (xs : List ℕ) (i a n : ℕ)
+    → get_elem? xs i ≡ Some a → length xs ≤ i + 1 → n ≡ digit a
+    → numeric (drop i xs) ≡ to_bits 4 n ++ numeric (drop (i + 1) xs)
+numeric_one xs i a n first last value =
+    let d1 = drop_next xs i first in
+    let empty = drop_all xs (i + 1) last in
+    rw (d1, empty, value) (sym (append-nil (to_bits 4 (digit a))))

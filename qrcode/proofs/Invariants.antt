@@ -1,0 +1,87 @@
+-- Copyright 2026 The qrcode-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.qrcode.crate.given use
+    ec-times-given, ec-generator-given, ec-zeros-given, ec-shift-given, ec-create_error_correction_code-given
+from Rattle.qrcode.crate.given use
+    bits-impl-Bits-push_number-given, bits-impl-Bits-push_numeric_data-given, bits-impl-Bits-push_alphanumeric_data-given,
+    bits-impl-Bits-push_byte_data-given, bits-impl-Bits-into_bytes-given, bits-find_min_version-given,
+    optimize-parse-given
+from Rattle.qrcode.specs use to_bits, header, length_bits, numeric, alphanumeric, bytes
+from native.List use drop
+from Rattle.qrcode.specs use build, times_at, generator, shift_at, divide, error_correction, zeros
+from RattleGenerated.Prelude use length, ℕ, ◌+◌, ◌≡◌, ◌≤◌, ◌<◌, ◌++◌
+from native.List use get_or
+
+abbrev pub ec-times {𝓁} : ec-times-given {𝓁, _}
+ec-times = record {
+  loop-j = λ now. now.out ≡ build (times_at now.p.now now.r) now.j;
+}
+
+abbrev pub ec-generator {𝓁} : ec-generator-given {𝓁, _}
+ec-generator = record {
+  loop-k = λ now. now.p ≡ generator now.k;
+}
+
+abbrev pub ec-zeros {𝓁} : ec-zeros-given {𝓁, _}
+ec-zeros = record {
+  loop-k = λ now. now.out ≡ zeros now.k;
+}
+
+abbrev pub ec-shift {𝓁} : ec-shift-given {𝓁, _}
+ec-shift = record {
+  loop-j = λ now. now.out ≡ build (shift_at now.res.now now.g.now now.factor) now.j;
+}
+
+abbrev pub ec-create_error_correction_code {𝓁} : ec-create_error_correction_code-given {𝓁, _}
+ec-create_error_correction_code = record {
+  loop-b = λ now. divide now.g now.b-iterator now.res ≡ error_correction now.data.now now.ec_code_size;
+}
+
+abbrev pub bits-impl-Bits-push_number {𝓁} : bits-impl-Bits-push_number-given {𝓁, _}
+bits-impl-Bits-push_number = record {
+  loop-k = λ now. (now.k ≤ now.n) × (now.n ≤ 16)
+    × (now.self.old.bits ++ to_bits now.k now.number ≡ now.args.self.old.bits ++ to_bits now.n now.number)
+    × (now.self.old.v ≡ now.args.self.old.v);
+}
+
+abbrev pub bits-impl-Bits-push_numeric_data {𝓁} : bits-impl-Bits-push_numeric_data-given {𝓁, _}
+bits-impl-Bits-push_numeric_data = record {
+  loop-i = λ now. (now.i ≤ length now.data.now)
+    × (now.self.old.bits ++ numeric (drop now.i now.data.now)
+      ≡ now.args.self.old.bits ++ header 0 (length_bits 0 now.args.self.old.v) (length now.data.now)
+        ++ numeric now.data.now);
+}
+
+abbrev pub bits-impl-Bits-push_alphanumeric_data {𝓁} : bits-impl-Bits-push_alphanumeric_data-given {𝓁, _}
+bits-impl-Bits-push_alphanumeric_data = record {
+  loop-i = λ now. (now.i ≤ length now.data.now)
+    × (now.self.old.bits ++ alphanumeric (drop now.i now.data.now)
+      ≡ now.args.self.old.bits ++ header 1 (length_bits 1 now.args.self.old.v) (length now.data.now)
+        ++ alphanumeric now.data.now);
+}
+
+abbrev pub bits-impl-Bits-push_byte_data {𝓁} : bits-impl-Bits-push_byte_data-given {𝓁, _}
+bits-impl-Bits-push_byte_data = record {
+  loop-b = λ now. now.self.old.bits ++ bytes now.b-iterator
+      ≡ now.args.self.old.bits ++ header 2 (length_bits 2 now.args.self.old.v) (length now.data.now)
+        ++ bytes now.data.now;
+}
+
+abbrev pub bits-impl-Bits-into_bytes {𝓁} : bits-impl-Bits-into_bytes-given {𝓁, _}
+bits-impl-Bits-into_bytes = record {
+  loop-b = λ now. now.filled < 8;
+}
+
+abbrev pub bits-find_min_version {𝓁} : bits-find_min_version-given {𝓁, _}
+bits-find_min_version = record {
+  loop-size = λ now. (now.base + now.size ≤ 40) × (1 ≤ now.size);
+}
+
+abbrev pub optimize-parse {𝓁} : optimize-parse-given {𝓁, _}
+optimize-parse = record {
+  bytes = λ now. now.state ≤ 60;
+}

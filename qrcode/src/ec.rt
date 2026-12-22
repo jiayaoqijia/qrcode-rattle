@@ -1,0 +1,147 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Error correction: the remainder of the data, as a polynomial over GF(256), divided by the generator polynomial of
+//! the standard, and the blocks of a version, interleaved.
+
+use crate::field;
+use crate::tables::{DATA_BYTES_PER_BLOCK, EC_BYTES_PER_BLOCK};
+
+/// The polynomial times (x + r), coefficients highest first: one coefficient more
+fn times(p: &[u8], r: u8) -> Vec<u8>
+    ensures { result ≡ specs.times p.now r }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for j in 0..p.len() + 1 {
+        let high = if j < p.len() { p[j] } else { 0 };
+        let low = if j == 0 { 0 } else { field::mul(p[j - 1], r) };
+        out.push(high ^ low);
+    }
+    out
+}
+
+/// The generator polynomial of degree n, (x - α^0)(x - α^1)...(x - α^(n-1)), its n + 1 coefficients highest first
+pub(crate) fn generator(n: usize) -> Vec<u8>
+    ensures { result ≡ specs.generator n }
+{
+    let mut p: Vec<u8> = Vec::new();
+    p.push(1);
+    for k in 0..n {
+        p = times(p.as_slice(), field::power(k));
+    }
+    p
+}
+
+/// n bytes of 0
+fn zeros(n: usize) -> Vec<u8>
+    ensures { result ≡ specs.zeros n }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for k in 0..n {
+        out.push(0);
+    }
+    out
+}
+
+/// One step of the division: the remainder shifted by one place, less `factor` times the generator
+fn shift(res: &[u8], g: &[u8], factor: u8) -> Vec<u8>
+    ensures { result ≡ specs.shift res.now g.now factor }
+{
+    let mut out: Vec<u8> = Vec::new();
+    for j in 0..res.len() {
+        let next = if j + 1 < res.len() { res[j + 1] } else { 0 };
+        let term = if j + 1 < g.len() { field::mul(g[j + 1], factor) } else { 0 };
+        out.push(next ^ term);
+    }
+    out
+}
+
+/// The `ec_code_size` bytes of error correction for a block of data: the remainder of the data, times x to the
+/// `ec_code_size`, divided by the generator polynomial
+pub fn create_error_correction_code(data: &[u8], ec_code_size: usize) -> Vec<u8>
+    ensures { result ≡ specs.error_correction data.now ec_code_size }
+{
+    let g = generator(ec_code_size);
+    let mut res = zeros(ec_code_size);
+    for &b in data {
+        let factor = if 0 < res.len() { b ^ res[0] } else { b };
+        res = shift(res.as_slice(), g.as_slice(), factor);
+    }
+    res
+}
+
+/// The bytes of each block, interleaved: the first of every block, then the second, and so on
+fn interleave(blocks: &Vec<Vec<u8>>) -> Vec<u8> {
+    let mut res: Vec<u8> = Vec::new();
+    let count = blocks.len();
+    if count == 0 {
+        return res;
+    }
+    let last = blocks[count - 1].len();
+    for i in 0..last {
+        for k in 0..count {
+            let t = &blocks[k];
+            if i < t.len() {
+                res.push(t[i]);
+            }
+        }
+    }
+    res
+}
+
+/// The block sizes of a version and level: the size and count of the first blocks, and of the second
+pub(crate) fn blocks_of(v: usize, ec: usize) -> (usize, usize, usize, usize) {
+    if v < 1 || 40 < v || 3 < ec {
+        return (0, 0, 0, 0);
+    }
+    let at = ((v - 1) * 4 + ec) * 4;
+    (
+        DATA_BYTES_PER_BLOCK[at] as usize,
+        DATA_BYTES_PER_BLOCK[at + 1] as usize,
+        DATA_BYTES_PER_BLOCK[at + 2] as usize,
+        DATA_BYTES_PER_BLOCK[at + 3] as usize,
+    )
+}
+
+/// The number of bytes of error correction in each block of a version and level
+pub(crate) fn ec_bytes_of(v: usize, ec: usize) -> usize {
+    if v < 1 || 40 < v || 3 < ec {
+        return 0;
+    }
+    EC_BYTES_PER_BLOCK[(v - 1) * 4 + ec] as usize
+}
+
+/// Splits the data into the blocks of the version, and gives their bytes and their error correction, each interleaved
+pub(crate) fn construct_codewords(rawbits: &[u8], v: usize, ec: usize) -> (Vec<u8>, Vec<u8>) {
+    let (size_1, count_1, size_2, count_2) = blocks_of(v, ec);
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let mut at: usize = 0;
+    for _ in 0..count_1 {
+        let mut block: Vec<u8> = Vec::new();
+        for _ in 0..size_1 {
+            if at < rawbits.len() {
+                block.push(rawbits[at]);
+            }
+            at = at.saturating_add(1);
+        }
+        blocks.push(block);
+    }
+    if 0 < size_2 {
+        for _ in 0..count_2 {
+            let mut block: Vec<u8> = Vec::new();
+            for _ in 0..size_2 {
+                if at < rawbits.len() {
+                    block.push(rawbits[at]);
+                }
+                at = at.saturating_add(1);
+            }
+            blocks.push(block);
+        }
+    }
+    let ec_size = ec_bytes_of(v, ec);
+    let mut codes: Vec<Vec<u8>> = Vec::new();
+    for k in 0..blocks.len() {
+        codes.push(create_error_correction_code(&blocks[k], ec_size));
+    }
+    (interleave(&blocks), interleave(&codes))
+}

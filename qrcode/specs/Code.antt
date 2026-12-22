@@ -1,0 +1,49 @@
+-- Copyright 2026 The qrcode-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The error correction of the standard (ISO/IEC 18004, 7.5.2): the data bytes are the coefficients of a polynomial
+-- over GF(256), highest first; times x^n, divided by the generator polynomial (x - α^0)(x - α^1)...(x - α^(n-1)), it
+-- leaves a remainder of degree below n, whose n coefficients are the bytes of error correction. In GF(256) minus is
+-- plus, which is bit_xor.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_xor, cond, eqb, length, ltb, ℕ, ◌+◌, ◌-◌, ◌∷◌, ◌++◌
+from native.List use get_or
+from Rattle.qrcode.specs.Field use mul, power
+
+-- The list of f 0, f 1, ..., f (n - 1)
+abbrev pub build : (ℕ → ℕ) → ℕ → List ℕ
+build f zero = []
+build f (suc n) = build f n ++ [ f n ]
+
+-- Coefficient j of p(x) times (x + r), with p highest first
+abbrev pub times_at : List ℕ → ℕ → ℕ → ℕ
+times_at p r j = bit_xor (get_or p j 0) (cond (eqb j 0) 0 (mul (get_or p (j - 1) 0) r))
+
+abbrev pub times : List ℕ → ℕ → List ℕ
+times p r = build (times_at p r) (length p + 1)
+
+-- (x - α^0)(x - α^1)...(x - α^(n-1)), highest first; its first coefficient is 1
+abbrev pub generator : ℕ → List ℕ
+generator zero = [ 1 ]
+generator (suc n) = times (generator n) (power n)
+
+abbrev pub zeros : ℕ → List ℕ
+zeros n = build (λ j. 0) n
+
+-- One step of the long division by g, whose leading coefficient is 1: with the next data byte added to the leading
+-- coefficient of the remainder as `factor`, the remainder shifted by one place, less factor times the rest of g
+abbrev pub shift_at : List ℕ → List ℕ → ℕ → ℕ → ℕ
+shift_at res g factor j =
+    bit_xor (get_or res (j + 1) 0) (cond (ltb (j + 1) (length g)) (mul (get_or g (j + 1) 0) factor) 0)
+
+abbrev pub shift : List ℕ → List ℕ → ℕ → List ℕ
+shift res g factor = build (shift_at res g factor) (length res)
+
+abbrev pub divide : List ℕ → List ℕ → List ℕ → List ℕ
+divide g [] res = res
+divide g (b ∷ rest) res = divide g rest (shift res g (bit_xor b (get_or res 0 0)))
+
+abbrev pub error_correction : List ℕ → ℕ → List ℕ
+error_correction message n = divide (generator n) message (zeros n)

@@ -1,0 +1,53 @@
+-- Copyright 2026 The qrcode-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Field
+pub mod Bits
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from std.List use append-nil, append_assoc
+from Rattle.qrcode.crate.proofs.Bits use drop_all, alnum_two, alnum_one, numeric_three, numeric_two, numeric_one
+from Rattle.qrcode.crate.needs use
+    bits-impl-Bits-push_byte_data-loop-b-preserved-goal, bits-impl-Bits-push_byte_data-returns-clause-ok-goal,
+    bits-impl-Bits-push_numeric_data-loop-i-preserved-goal,
+    bits-impl-Bits-push_alphanumeric_data-loop-i-preserved-goal,
+    bits-impl-Bits-push_alphanumeric_data-returns-clause-ok-goal,
+    bits-impl-Bits-push_numeric_data-returns-clause-ok-goal, bits-impl-Bits-push_number-loop-k-preserved-goal,
+    bits-impl-Bits-push_number-returns-goal, bits-impl-Bits-push_header-returns-clause-ok-goal
+
+pub ruleset default_tactic = (auto, with_elements)
+
+pub bits-impl-Bits-push_byte_data-loop-b-preserved {𝓁} : bits-impl-Bits-push_byte_data-loop-b-preserved-goal {𝓁}
+bits-impl-Bits-push_byte_data-loop-b-preserved known = grind (auto, with_elements, append-nil, append_assoc)
+
+pub bits-impl-Bits-push_byte_data-returns-clause-ok {𝓁} : bits-impl-Bits-push_byte_data-returns-clause-ok-goal {𝓁}
+bits-impl-Bits-push_byte_data-returns-clause-ok known = grind (auto, with_elements, append-nil, append_assoc)
+
+pub bits-impl-Bits-push_alphanumeric_data-returns-clause-ok {𝓁}
+    : bits-impl-Bits-push_alphanumeric_data-returns-clause-ok-goal {𝓁}
+bits-impl-Bits-push_alphanumeric_data-returns-clause-ok known =
+    grind (auto, with_elements, append-nil, append_assoc, drop_all)
+
+pub bits-impl-Bits-push_alphanumeric_data-loop-i-preserved {𝓁}
+    : bits-impl-Bits-push_alphanumeric_data-loop-i-preserved-goal {𝓁}
+bits-impl-Bits-push_alphanumeric_data-loop-i-preserved known =
+    grind (auto, with_elements, append-nil, append_assoc, alnum_two, alnum_one)
+
+pub bits-impl-Bits-push_numeric_data-loop-i-preserved {𝓁} : bits-impl-Bits-push_numeric_data-loop-i-preserved-goal {𝓁}
+bits-impl-Bits-push_numeric_data-loop-i-preserved known =
+    grind (auto, with_elements, append-nil, append_assoc, numeric_three, numeric_two, numeric_one)
+
+pub bits-impl-Bits-push_numeric_data-returns-clause-ok {𝓁} : bits-impl-Bits-push_numeric_data-returns-clause-ok-goal {𝓁}
+bits-impl-Bits-push_numeric_data-returns-clause-ok known = grind (auto, with_elements, append-nil, append_assoc, drop_all)
+
+pub bits-impl-Bits-push_number-loop-k-preserved {𝓁} : bits-impl-Bits-push_number-loop-k-preserved-goal {𝓁}
+bits-impl-Bits-push_number-loop-k-preserved known = grind (auto, with_elements, append-nil, append_assoc)
+
+pub bits-impl-Bits-push_number-returns {𝓁} : bits-impl-Bits-push_number-returns-goal {𝓁}
+bits-impl-Bits-push_number-returns known = grind (auto, with_elements, append-nil, append_assoc)
+
+pub bits-impl-Bits-push_header-returns-clause-ok {𝓁} : bits-impl-Bits-push_header-returns-clause-ok-goal {𝓁}
+bits-impl-Bits-push_header-returns-clause-ok known = grind (auto, with_elements, append-nil, append_assoc)

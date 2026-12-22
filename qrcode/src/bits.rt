@@ -1,0 +1,336 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The bits of the data: a mode indicator and a length before each segment, then its characters, as the standard
+//! writes them; then the terminator and the padding.
+
+use crate::optimize::{optimize, parse, total_encoded_len, Segment};
+use crate::tables::DATA_LENGTHS;
+use crate::types::{EcLevel, Mode, QrError, Version};
+
+/// The bits written so far, one in each byte, for a version
+#[derive(Drop)]
+pub struct Bits {
+    bits: Vec<u8>,
+    version: Version,
+    /// The number of the version from 1 to 40, else 0
+    v: usize,
+}
+
+/// The number of data bits that a normal version holds at a level, or 0 for another version
+pub(crate) fn data_length(v: usize, ec: usize) -> usize {
+    if v < 1 || 40 < v || 3 < ec {
+        return 0;
+    }
+    DATA_LENGTHS[(v - 1) * 4 + ec] as usize
+}
+
+/// The number of bits that give the length of a segment in mode m, 0 to 3 for numeric, alphanumeric, byte and kanji,
+/// in a normal version from 1 to 40
+fn length_bits(m: usize, v: usize) -> usize
+    ensures { result ≡ specs.length_bits m v }
+{
+    let row: [usize; 4] = if v <= 9 {
+        [10, 9, 8, 8]
+    } else if v <= 26 {
+        [12, 11, 16, 10]
+    } else {
+        [14, 13, 16, 12]
+    };
+    if m < 4 { row[m] } else { 0 }
+}
+
+/// The value of a digit; a byte that is no digit gives another value, as in the crate
+fn digit(c: u8) -> usize
+    ensures { result ≡ specs.digit c }
+{
+    c.wrapping_sub(b'0') as usize % 10
+}
+
+/// The value of a character in alphanumeric mode, and 0 for any other byte
+fn alphanumeric_digit(c: u8) -> usize
+    ensures { result ≡ specs.alphanumeric_digit c }
+    ensures small { result < 45 }
+{
+    if b'0' <= c && c <= b'9' {
+        (c - b'0') as usize
+    } else if b'A' <= c && c <= b'Z' {
+        (c - b'A') as usize + 10
+    } else {
+        match c {
+            b' ' => 36,
+            b'$' => 37,
+            b'%' => 38,
+            b'*' => 39,
+            b'+' => 40,
+            b'-' => 41,
+            b'.' => 42,
+            b'/' => 43,
+            b':' => 44,
+            _ => 0,
+        }
+    }
+}
+
+impl Bits {
+    /// No bits yet, for a version
+    pub fn new(version: Version) -> Bits {
+        Bits { bits: Vec::new(), version, v: version.number() }
+    }
+
+    /// The low `n` bits of `number`, highest first
+    fn push_number(&mut self, n: usize, number: usize)
+        requires { n ≤ 16 }
+        ensures { self.new.bits ≡ self.old.bits ++ specs.to_bits n number }
+        ensures { self.new.v ≡ self.old.v }
+    {
+        let mut k = n;
+        while 0 < k {
+            k -= 1;
+            self.bits.push(((number >> k) % 2) as u8);
+        }
+    }
+
+    /// The number in `n` bits, or `DataTooLong` if it needs more
+    fn push_number_checked(&mut self, n: usize, number: usize) -> Result<(), QrError>
+        ensures ok { result ≡ Ok tt → self.new.bits ≡ self.old.bits ++ specs.to_bits n number }
+        ensures err { (e : _) → result ≡ Err e → e ≡ types.DataTooLong }
+        ensures { self.new.v ≡ self.old.v }
+    {
+        if 16 < n || (1usize << n) <= number {
+            return Err(QrError::DataTooLong);
+        }
+        self.push_number(n, number);
+        Ok(())
+    }
+
+    /// The bytes, the last one filled with 0 bits at the end
+    pub fn into_bytes(self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        let mut byte: u8 = 0;
+        let mut filled: usize = 0;
+        for &b in self.bits.as_slice() {
+            byte = (byte << 1) | (b & 1);
+            filled += 1;
+            if filled == 8 {
+                out.push(byte);
+                byte = 0;
+                filled = 0;
+            }
+        }
+        if 0 < filled {
+            out.push(byte << (8 - filled));
+        }
+        out
+    }
+
+    /// The number of bits
+    pub fn len(&self) -> usize {
+        self.bits.len()
+    }
+
+    /// Whether there are no bits
+    pub fn is_empty(&self) -> bool {
+        self.bits.len() == 0
+    }
+
+    /// The number of data bits that the version holds at a level
+    pub fn max_len(&self, ec_level: EcLevel) -> Result<usize, QrError> {
+        if self.v == 0 {
+            return Err(QrError::InvalidVersion);
+        }
+        Ok(data_length(self.v, ec_level.index()))
+    }
+
+    /// The version
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// The mode indicator of a segment, in 4 bits, and its length; `m` is 0 to 3 for the modes numeric, alphanumeric,
+    /// byte and kanji
+    fn push_header(&mut self, m: usize, raw_data_len: usize) -> Result<(), QrError>
+        requires { m < 4 }
+        ensures ok { result ≡ Ok tt → self.new.bits ≡ self.old.bits ++ specs.header m (specs.length_bits m self.old.v) raw_data_len }
+        ensures err { (e : _) → result ≡ Err e → e ≡ types.DataTooLong }
+        ensures { self.new.v ≡ self.old.v }
+    {
+        let bits = length_bits(m, self.v);
+        self.push_number(4, 1 << m);
+        self.push_number_checked(bits, raw_data_len)
+    }
+
+    /// A segment of digits: three at a time in 10 bits, and the last one or two in 4 or 7
+    pub fn push_numeric_data(&mut self, data: &[u8]) -> Result<(), QrError>
+        ensures ok { result ≡ Ok tt → self.new.bits ≡ self.old.bits ++ specs.header 0 (specs.length_bits 0 self.old.v) (length data.now) ++ specs.numeric data.now }
+        ensures err { (e : _) → result ≡ Err e → e ≡ types.DataTooLong }
+    {
+        self.push_header(0, data.len())?;
+        let mut i: usize = 0;
+        while i < data.len() {
+            let left = data.len() - i;
+            if 3 <= left {
+                let number = digit(data[i]) * 100 + digit(data[i + 1]) * 10 + digit(data[i + 2]);
+                self.push_number(10, number);
+                i += 3;
+            } else if left == 2 {
+                let number = digit(data[i]) * 10 + digit(data[i + 1]);
+                self.push_number(7, number);
+                i += 2;
+            } else {
+                self.push_number(4, digit(data[i]));
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// A segment of alphanumeric characters: two at a time in 11 bits, and the last one in 6
+    pub fn push_alphanumeric_data(&mut self, data: &[u8]) -> Result<(), QrError>
+        ensures ok { result ≡ Ok tt → self.new.bits ≡ self.old.bits ++ specs.header 1 (specs.length_bits 1 self.old.v) (length data.now) ++ specs.alphanumeric data.now }
+        ensures err { (e : _) → result ≡ Err e → e ≡ types.DataTooLong }
+    {
+        self.push_header(1, data.len())?;
+        let mut i: usize = 0;
+        while i < data.len() {
+            if 2 <= data.len() - i {
+                let number = alphanumeric_digit(data[i]) * 45 + alphanumeric_digit(data[i + 1]);
+                self.push_number(11, number);
+                i += 2;
+            } else {
+                self.push_number(6, alphanumeric_digit(data[i]));
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// A segment of bytes, 8 bits each
+    pub fn push_byte_data(&mut self, data: &[u8]) -> Result<(), QrError>
+        ensures ok { result ≡ Ok tt → self.new.bits ≡ self.old.bits ++ specs.header 2 (specs.length_bits 2 self.old.v) (length data.now) ++ specs.bytes data.now }
+        ensures err { (e : _) → result ≡ Err e → e ≡ types.DataTooLong }
+    {
+        self.push_header(2, data.len())?;
+        for &b in data {
+            self.push_number(8, b as usize);
+        }
+        Ok(())
+    }
+
+    /// A segment of kanji in Shift JIS, two bytes each, in 13 bits
+    pub fn push_kanji_data(&mut self, data: &[u8]) -> Result<(), QrError> {
+        self.push_header(3, data.len() / 2)?;
+        let mut i: usize = 0;
+        while i < data.len() {
+            if data.len() - i < 2 {
+                return Err(QrError::InvalidCharacter);
+            }
+            let cp = data[i] as usize * 256 + data[i + 1] as usize;
+            let bytes = if cp < 0xe040 { (cp + 65536 - 0x8140) % 65536 } else { (cp + 65536 - 0xc140) % 65536 };
+            let number = ((bytes >> 8) * 0xc0 + (bytes & 0xff)) % 65536;
+            self.push_number(13, number);
+            i += 2;
+        }
+        Ok(())
+    }
+
+    /// The terminator, up to four 0 bits, then 0 bits to the end of the byte and the padding bytes 236 and 17 in turn
+    /// up to the capacity
+    pub fn push_terminator(&mut self, ec_level: EcLevel) -> Result<(), QrError> {
+        let data_length = self.max_len(ec_level)?;
+        let current = self.bits.len();
+        if data_length < current {
+            return Err(QrError::DataTooLong);
+        }
+        let terminator = if data_length - current < 4 { data_length - current } else { 4 };
+        for _ in 0..terminator {
+            self.bits.push(0);
+        }
+        if self.bits.len() < data_length {
+            while self.bits.len() % 8 != 0 {
+                self.bits.push(0);
+            }
+            let mut first = true;
+            let mut left = (data_length / 8).saturating_sub(self.bits.len() / 8);
+            while 0 < left {
+                if first {
+                    self.push_number(8, 0b1110_1100);
+                } else {
+                    self.push_number(8, 0b0001_0001);
+                }
+                first = !first;
+                left -= 1;
+            }
+        }
+        if self.bits.len() < data_length {
+            self.push_number(8, 0);
+        }
+        Ok(())
+    }
+
+    /// The segments of the data, each in its mode
+    pub(crate) fn push_segments(&mut self, data: &[u8], segments: &Vec<Segment>) -> Result<(), QrError> {
+        for k in 0..segments.len() {
+            let segment = segments[k];
+            if segment.end < segment.begin || data.len() < segment.end {
+                return Err(QrError::InvalidCharacter);
+            }
+            let slice = &data[segment.begin..segment.end];
+            match segment.mode {
+                Mode::Numeric => self.push_numeric_data(slice)?,
+                Mode::Alphanumeric => self.push_alphanumeric_data(slice)?,
+                Mode::Byte => self.push_byte_data(slice)?,
+                Mode::Kanji => self.push_kanji_data(slice)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The data in the segments that take the fewest bits in this version, as the crate finds them
+    pub fn push_optimal_data(&mut self, data: &[u8]) -> Result<(), QrError> {
+        let segments = optimize(&parse(data), self.version.number());
+        self.push_segments(data, &segments)
+    }
+}
+
+/// The versions where the length of a segment takes another number of bits
+const STEPS: [usize; 3] = [9, 26, 40];
+
+/// The data in the smallest normal version that holds it at the level
+pub fn encode_auto(data: &[u8], ec_level: EcLevel) -> Result<Bits, QrError> {
+    let segments = parse(data);
+    let ec = ec_level.index();
+    for k in 0..3 {
+        let v = STEPS[k];
+        let best = optimize(&segments, v);
+        let total = total_encoded_len(&best, v);
+        if total <= data_length(v, ec) {
+            let min_version = find_min_version(total, ec);
+            let mut bits = Bits::new(Version::Normal(min_version as i16));
+            bits.push_segments(data, &best)?;
+            bits.push_terminator(ec_level)?;
+            return Ok(bits);
+        }
+    }
+    Err(QrError::DataTooLong)
+}
+
+/// The smallest version whose capacity is at least `length`, by the crate's binary search
+fn find_min_version(length: usize, ec: usize) -> usize
+    ensures { (1 ≤ result) × (result ≤ 40) }
+{
+    let mut base: usize = 0;
+    let mut size: usize = 39;
+    while 1 < size {
+        let half = size / 2;
+        let mid = base + half;
+        if data_length(mid + 1, ec) <= length {
+            base = mid;
+        }
+        size -= half;
+    }
+    if data_length(base + 1, ec) < length && base < 39 {
+        base += 1;
+    }
+    base + 1
+}

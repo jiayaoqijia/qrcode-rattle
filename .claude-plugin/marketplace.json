@@ -1,0 +1,15 @@
+{
+  "name": "qrcode-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use qrcode-rattle, QR codes of versions 1 to 40 in Rattle, with the error correction and the bits of the data proved against the standard.",
+  "plugins": [
+    {
+      "name": "qrcode-rattle",
+      "source": "./",
+      "description": "Use qrcode-rattle, QR codes of versions 1 to 40 in Rattle, with the error correction and the bits of the data proved against the standard."
+    }
+  ]
+}

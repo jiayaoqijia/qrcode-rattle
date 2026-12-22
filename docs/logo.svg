@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="qrcode-rattle: the corner squares of a QR code, some modules, and a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 30 H16 V98 H26"/>
+    <path d="M102 30 H112 V98 H102"/>
+  </g>
+  <g fill="none" stroke="#7fa7ff" stroke-width="4">
+    <rect x="32" y="32" width="22" height="22" rx="2"/>
+    <rect x="74" y="32" width="22" height="22" rx="2"/>
+    <rect x="32" y="74" width="22" height="22" rx="2"/>
+  </g>
+  <g fill="#7fa7ff">
+    <rect x="39" y="39" width="8" height="8"/>
+    <rect x="81" y="39" width="8" height="8"/>
+    <rect x="39" y="81" width="8" height="8"/>
+    <rect x="60" y="34" width="7" height="7"/>
+    <rect x="60" y="48" width="7" height="7"/>
+    <rect x="34" y="60" width="7" height="7"/>
+    <rect x="48" y="60" width="7" height="7"/>
+    <rect x="62" y="62" width="7" height="7"/>
+  </g>
+  <path d="M68 86 L78 96 L98 72" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

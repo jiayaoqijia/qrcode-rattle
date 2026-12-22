@@ -1,0 +1,252 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Drawing a code as text or as SVG, with a quiet zone of 4 modules by default, as the crate's renderers do.
+
+use crate::types::Color;
+
+/// The size of a module in units, the size of the quiet zone, and whether to draw it
+#[derive(Clone, Copy)]
+struct Layout {
+    modules_count: u32,
+    quiet_zone: u32,
+    has_quiet_zone: bool,
+    unit_width: u32,
+    unit_height: u32,
+}
+
+impl Layout {
+    fn new(width: usize, unit_width: u32, unit_height: u32) -> Layout {
+        let modules_count = if width < 1000 { width as u32 } else { 0 };
+        Layout { modules_count, quiet_zone: 4, has_quiet_zone: true, unit_width, unit_height }
+    }
+
+    /// The number of modules on a side with the quiet zone, at least 1
+    fn width_in_modules(&self) -> u32
+        ensures { 0 < result }
+    {
+        let qz = if self.has_quiet_zone { self.quiet_zone } else { 0 };
+        let w = self.modules_count.saturating_add(qz.saturating_mul(2));
+        if w == 0 { 1 } else { w }
+    }
+
+    fn module_dimensions(&mut self, width: u32, height: u32) {
+        self.unit_width = if width < 1 { 1 } else { width };
+        self.unit_height = if height < 1 { 1 } else { height };
+    }
+
+    fn min_dimensions(&mut self, width: u32, height: u32) {
+        let w = self.width_in_modules();
+        self.module_dimensions(width.div_ceil(w), height.div_ceil(w));
+    }
+
+    fn max_dimensions(&mut self, width: u32, height: u32) {
+        let w = self.width_in_modules();
+        self.module_dimensions(width / w, height / w);
+    }
+}
+
+/// Whether the module at (x, y) of the picture, in modules with the quiet zone, is dark
+fn dark_at(content: &[Color], layout: &Layout, x: u32, y: u32) -> bool {
+    let qz = if layout.has_quiet_zone { layout.quiet_zone } else { 0 };
+    let w = layout.modules_count;
+    if x < qz || y < qz {
+        return false;
+    }
+    let mx = (x - qz) as usize;
+    let my = (y - qz) as usize;
+    if (w as usize) <= mx || (w as usize) <= my || 1000 < w {
+        return false;
+    }
+    let at = my * (w as usize) + mx;
+    at < content.len() && content[at] == Color::Dark
+}
+
+/// Draws a code as text: a character or a string for each unit, rows ended by a line break
+#[derive(Drop)]
+pub struct TextRenderer<'a> {
+    content: &'a [Color],
+    layout: Layout,
+    dark: String,
+    light: String,
+}
+
+impl<'a> TextRenderer<'a> {
+    pub(crate) fn new(content: &'a [Color], width: usize) -> TextRenderer<'a> {
+        let mut dark = String::new();
+        dark.push('\u{2588}');
+        let mut light = String::new();
+        light.push(' ');
+        TextRenderer { content, layout: Layout::new(width, 1, 1), dark, light }
+    }
+
+    /// The text of a dark unit
+    pub fn dark_color(mut self, color: &str) -> TextRenderer<'a> {
+        let mut text = String::new();
+        text.push_str(color);
+        self.dark = text;
+        self
+    }
+
+    /// The text of a light unit
+    pub fn light_color(mut self, color: &str) -> TextRenderer<'a> {
+        let mut text = String::new();
+        text.push_str(color);
+        self.light = text;
+        self
+    }
+
+    /// Whether to draw the quiet zone
+    pub fn quiet_zone(mut self, has_quiet_zone: bool) -> TextRenderer<'a> {
+        self.layout.has_quiet_zone = has_quiet_zone;
+        self
+    }
+
+    /// The size of a module in units, at least 1 by 1
+    pub fn module_dimensions(mut self, width: u32, height: u32) -> TextRenderer<'a> {
+        self.layout.module_dimensions(width, height);
+        self
+    }
+
+    /// The smallest module that makes the picture at least this large
+    pub fn min_dimensions(mut self, width: u32, height: u32) -> TextRenderer<'a> {
+        self.layout.min_dimensions(width, height);
+        self
+    }
+
+    /// The largest module that keeps the picture at most this large, but at least 1 by 1
+    pub fn max_dimensions(mut self, width: u32, height: u32) -> TextRenderer<'a> {
+        self.layout.max_dimensions(width, height);
+        self
+    }
+
+    /// The text
+    pub fn build(&self) -> String {
+        let layout = self.layout;
+        let width = layout.width_in_modules();
+        let mut out = String::new();
+        let rows = width.saturating_mul(layout.unit_height);
+        for row in 0..rows {
+            if 0 < row {
+                out.push('\n');
+            }
+            let y = row / layout.unit_height;
+            for x in 0..width {
+                let dark = dark_at(self.content, &layout, x, y);
+                for _ in 0..layout.unit_width {
+                    out.push_str(if dark { self.dark.as_str() } else { self.light.as_str() });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Draws a code as an SVG picture: one path for the light background and one for the dark modules
+#[derive(Drop)]
+pub struct SvgRenderer<'a> {
+    content: &'a [Color],
+    layout: Layout,
+    dark: String,
+    light: String,
+}
+
+impl<'a> SvgRenderer<'a> {
+    pub(crate) fn new(content: &'a [Color], width: usize) -> SvgRenderer<'a> {
+        let mut dark = String::new();
+        dark.push_str("#000");
+        let mut light = String::new();
+        light.push_str("#fff");
+        SvgRenderer { content, layout: Layout::new(width, 8, 8), dark, light }
+    }
+
+    /// The color of the dark modules, as SVG writes colors
+    pub fn dark_color(mut self, color: &str) -> SvgRenderer<'a> {
+        let mut text = String::new();
+        text.push_str(color);
+        self.dark = text;
+        self
+    }
+
+    /// The color of the background
+    pub fn light_color(mut self, color: &str) -> SvgRenderer<'a> {
+        let mut text = String::new();
+        text.push_str(color);
+        self.light = text;
+        self
+    }
+
+    /// Whether to draw the quiet zone
+    pub fn quiet_zone(mut self, has_quiet_zone: bool) -> SvgRenderer<'a> {
+        self.layout.has_quiet_zone = has_quiet_zone;
+        self
+    }
+
+    /// The size of a module in pixels, at least 1 by 1
+    pub fn module_dimensions(mut self, width: u32, height: u32) -> SvgRenderer<'a> {
+        self.layout.module_dimensions(width, height);
+        self
+    }
+
+    /// The smallest module that makes the picture at least this large
+    pub fn min_dimensions(mut self, width: u32, height: u32) -> SvgRenderer<'a> {
+        self.layout.min_dimensions(width, height);
+        self
+    }
+
+    /// The largest module that keeps the picture at most this large, but at least 1 by 1
+    pub fn max_dimensions(mut self, width: u32, height: u32) -> SvgRenderer<'a> {
+        self.layout.max_dimensions(width, height);
+        self
+    }
+
+    /// The text of the picture
+    pub fn build(&self) -> String {
+        let layout = self.layout;
+        let width = layout.width_in_modules();
+        let mw = layout.unit_width;
+        let mh = layout.unit_height;
+        let w = width.wrapping_mul(mw).to_string();
+        let h = width.wrapping_mul(mh).to_string();
+        let mut out = String::new();
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><svg xmlns=\"http://www.w3.org/2000/svg\"");
+        out.push_str(" version=\"1.1\" width=\"");
+        out.push_str(w.as_str());
+        out.push_str("\" height=\"");
+        out.push_str(h.as_str());
+        out.push_str("\" viewBox=\"0 0 ");
+        out.push_str(w.as_str());
+        out.push(' ');
+        out.push_str(h.as_str());
+        out.push_str("\" shape-rendering=\"crispEdges\"><path d=\"M0 0h");
+        out.push_str(w.as_str());
+        out.push('v');
+        out.push_str(h.as_str());
+        out.push_str("H0z\" fill=\"");
+        out.push_str(self.light.as_str());
+        out.push_str("\"/><path fill=\"");
+        out.push_str(self.dark.as_str());
+        out.push_str("\" d=\"");
+        let mw_text = mw.to_string();
+        let mh_text = mh.to_string();
+        for y in 0..width {
+            for x in 0..width {
+                if dark_at(self.content, &layout, x, y) {
+                    out.push('M');
+                    out.push_str(x.wrapping_mul(mw).to_string().as_str());
+                    out.push(' ');
+                    out.push_str(y.wrapping_mul(mh).to_string().as_str());
+                    out.push('h');
+                    out.push_str(mw_text.as_str());
+                    out.push('v');
+                    out.push_str(mh_text.as_str());
+                    out.push_str("h-");
+                    out.push_str(mw_text.as_str());
+                    out.push('z');
+                }
+            }
+        }
+        out.push_str("\"/></svg>");
+        out
+    }
+}

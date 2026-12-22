@@ -1,0 +1,429 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The modules of a normal QR code: the function patterns, the data in its zigzag, the eight masks, and the penalty
+//! scores that choose among them, as the crate draws and scores them.
+
+use crate::tables::{
+    ALIGNMENT_COUNTS, ALIGNMENT_POSITIONS, FORMAT_INFOS_QR, FORMAT_MAIN, FORMAT_SIDE, VERSION_BL, VERSION_INFOS,
+    VERSION_TR,
+};
+
+/// A module that nothing has drawn yet
+const EMPTY: u8 = 0;
+/// A light module of a pattern, or one that a mask has seen
+const LIGHT: u8 = 1;
+/// A dark module of a pattern, or one that a mask has seen
+const DARK: u8 = 2;
+/// A light module of data, before the mask
+const DATA_LIGHT: u8 = 3;
+/// A dark module of data, before the mask
+const DATA_DARK: u8 = 4;
+
+/// The modules of a code, row by row
+#[derive(Clone, Drop)]
+pub(crate) struct Canvas {
+    width: usize,
+    version: usize,
+    ec: usize,
+    modules: Vec<u8>,
+}
+
+impl Canvas {
+    /// A canvas with no module drawn, for a version from 1 to 40 and a level from 0 to 3
+    pub(crate) fn new(version: usize, ec: usize) -> Canvas
+        requires { (1 ≤ version) × (version ≤ 40) }
+    {
+        let width = version * 4 + 17;
+        let mut modules: Vec<u8> = Vec::new();
+        for _ in 0..width * width {
+            modules.push(EMPTY);
+        }
+        Canvas { width, version, ec, modules }
+    }
+
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
+    /// The module at column x and row y, or EMPTY outside
+    fn get(&self, x: usize, y: usize) -> u8 {
+        if x < self.width && y < self.width && y < 1000 && x < 1000 && self.width < 1000 {
+            let at = y * self.width + x;
+            if at < self.modules.len() {
+                return self.modules[at];
+            }
+        }
+        EMPTY
+    }
+
+    /// Sets the module at column x and row y, if it is on the canvas
+    fn set(&mut self, x: usize, y: usize, module: u8) {
+        if x < self.width && y < self.width && y < 1000 && x < 1000 && self.width < 1000 {
+            let at = y * self.width + x;
+            if at < self.modules.len() {
+                self.modules[at] = module;
+            }
+        }
+    }
+
+    /// Draws a module of a pattern
+    fn put(&mut self, x: usize, y: usize, dark: bool) {
+        self.set(x, y, if dark { DARK } else { LIGHT });
+    }
+
+    /// A coordinate of a table: from the far side where it is 128 or more
+    fn wrap(&self, c: u8) -> usize {
+        if c < 128 {
+            c as usize
+        } else {
+            self.width.saturating_sub((c - 128) as usize)
+        }
+    }
+
+    /// A finder pattern with its separator, in the 8 by 8 square from (x0, y0); (cx, cy) is its center in the square
+    fn draw_finder_pattern(&mut self, x0: usize, y0: usize, cx: usize, cy: usize)
+        requires { (cx ≤ 4) × (cy ≤ 4) }
+    {
+        for j in 0..8usize {
+            for i in 0..8usize {
+                let dx = if cx <= i { i - cx } else { cx - i };
+                let dy = if cy <= j { j - cy } else { cy - j };
+                let d = if dx < dy { dy } else { dx };
+                let dark = !(d == 4 || d == 2);
+                self.put(x0.saturating_add(i), y0.saturating_add(j), dark);
+            }
+        }
+    }
+
+    fn draw_finder_patterns(&mut self) {
+        let far = self.width.saturating_sub(8);
+        self.draw_finder_pattern(0, 0, 3, 3);
+        self.draw_finder_pattern(far, 0, 4, 3);
+        self.draw_finder_pattern(0, far, 3, 4);
+    }
+
+    /// An alignment pattern centered at (x, y), unless a module is drawn there already
+    fn draw_alignment_pattern_at(&mut self, x: usize, y: usize) {
+        if self.get(x, y) != EMPTY || x < 2 || y < 2 {
+            return;
+        }
+        for j in 0..5usize {
+            for i in 0..5usize {
+                let dx = if 2 <= i { i - 2 } else { 2 - i };
+                let dy = if 2 <= j { j - 2 } else { 2 - j };
+                let d = if dx < dy { dy } else { dx };
+                self.put((x - 2).saturating_add(i), (y - 2).saturating_add(j), d != 1);
+            }
+        }
+    }
+
+    fn draw_alignment_patterns(&mut self) {
+        let v = self.version;
+        if v < 2 {
+            return;
+        }
+        if v <= 6 {
+            let at = self.width.saturating_sub(7);
+            self.draw_alignment_pattern_at(at, at);
+            return;
+        }
+        if 40 < v {
+            return;
+        }
+        let row = v - 7;
+        let count = ALIGNMENT_COUNTS[row] as usize;
+        for a in 0..count {
+            for b in 0..count {
+                if a < 7 && b < 7 {
+                    let x = ALIGNMENT_POSITIONS[row * 7 + a] as usize;
+                    let y = ALIGNMENT_POSITIONS[row * 7 + b] as usize;
+                    self.draw_alignment_pattern_at(x, y);
+                }
+            }
+        }
+    }
+
+    /// The timing patterns: row 6 and column 6, dark on even places, from 8 to width - 9
+    fn draw_timing_patterns(&mut self) {
+        let last = self.width.saturating_sub(9);
+        for k in 8..last + 1 {
+            self.put(k, 6, k % 2 == 0);
+        }
+        for k in 8..last + 1 {
+            self.put(6, k, k % 2 == 0);
+        }
+    }
+
+    /// The low `bits` bits of a number, highest first, at the places of a table of coordinates
+    fn draw_number(&mut self, number: u32, bits: usize, coords: &[u8])
+        requires { bits ≤ 32 }
+    {
+        for i in 0..bits {
+            let at = 2 * i;
+            if at + 1 < coords.len() {
+                let k = bits - 1 - i;
+                let dark = (number >> k) & 1 == 1;
+                let x = self.wrap(coords[at]);
+                let y = self.wrap(coords[at + 1]);
+                self.put(x, y, dark);
+            }
+        }
+    }
+
+    fn draw_format_info_patterns_with_number(&mut self, format_info: u16) {
+        self.draw_number(format_info as u32, 15, &FORMAT_MAIN);
+        self.draw_number(format_info as u32, 15, &FORMAT_SIDE);
+        let x = 8;
+        let y = self.width.saturating_sub(8);
+        self.put(x, y, true);
+    }
+
+    fn draw_version_info_patterns(&mut self) {
+        let v = self.version;
+        if v < 7 || 40 < v {
+            return;
+        }
+        let info = VERSION_INFOS[v - 7];
+        self.draw_number(info, 18, &VERSION_BL);
+        self.draw_number(info, 18, &VERSION_TR);
+    }
+
+    /// Every function pattern, in the crate's order
+    pub(crate) fn draw_all_functional_patterns(&mut self) {
+        self.draw_finder_patterns();
+        self.draw_alignment_patterns();
+        self.draw_format_info_patterns_with_number(0);
+        self.draw_timing_patterns();
+        self.draw_version_info_patterns();
+    }
+
+    /// The bits of the data and then of the error correction, highest first, in the modules that are still empty, in
+    /// the zigzag of the standard: two columns at a time from the right, up and down in turn, past the timing column
+    pub(crate) fn draw_data(&mut self, data: &[u8], ec: &[u8]) {
+        let w = self.width;
+        if w < 21 || 1000 < w {
+            return;
+        }
+        let total = data.len().saturating_add(ec.len()).saturating_mul(8);
+        let mut bit: usize = 0;
+        let mut right = w - 1;
+        'columns: loop {
+            if right == 6 {
+                right = 5;
+            }
+            let upward = right % 4 == 3 || right % 4 == 0;
+            for vert in 0..w {
+                for j in 0..2usize {
+                    if j <= right {
+                        let x = right - j;
+                        let y = if upward { w - 1 - vert } else { vert };
+                        if self.get(x, y) == EMPTY && bit < total {
+                            let index = bit / 8;
+                            let byte = if index < data.len() {
+                                data[index]
+                            } else if index - data.len() < ec.len() {
+                                ec[index - data.len()]
+                            } else {
+                                0
+                            };
+                            let dark = (byte >> (7 - bit % 8)) & 1 == 1;
+                            self.set(x, y, if dark { DATA_DARK } else { DATA_LIGHT });
+                            bit += 1;
+                        }
+                    }
+                }
+            }
+            if right < 2 {
+                break;
+            }
+            right -= 2;
+        }
+    }
+
+    /// Whether mask `pattern` inverts the module at (x, y)
+    fn masked(pattern: usize, x: usize, y: usize) -> bool
+        requires { (x < 1000) × (y < 1000) }
+    {
+        match pattern {
+            0 => (x + y) % 2 == 0,
+            1 => y % 2 == 0,
+            2 => x % 3 == 0,
+            3 => (x + y) % 3 == 0,
+            4 => (y / 2 + x / 3) % 2 == 0,
+            5 => (x * y) % 2 + (x * y) % 3 == 0,
+            6 => ((x * y) % 2 + (x * y) % 3) % 2 == 0,
+            _ => ((x + y) % 2 + (x * y) % 3) % 2 == 0,
+        }
+    }
+
+    /// Applies mask `pattern` to the data and the empty modules, then draws the format information
+    pub(crate) fn apply_mask(&mut self, pattern: usize) {
+        let w = self.width;
+        if 1000 < w {
+            return;
+        }
+        for x in 0..w {
+            for y in 0..w {
+                let invert = Canvas::masked(pattern, x, y);
+                let module = self.get(x, y);
+                let new = if module == EMPTY || module == DATA_LIGHT {
+                    if invert { DARK } else { LIGHT }
+                } else if module == DATA_DARK {
+                    if invert { LIGHT } else { DARK }
+                } else {
+                    module
+                };
+                self.set(x, y, new);
+            }
+        }
+        let simple = ((self.ec ^ 1) << 3 | pattern) % 32;
+        let number = FORMAT_INFOS_QR[simple];
+        self.draw_format_info_patterns_with_number(number);
+    }
+
+    /// Five or more modules of a color in a row or a column: 3 for five, and one more for each more
+    fn adjacent_penalty(&self, horizontal: bool) -> u16 {
+        let w = self.width;
+        let mut total: u16 = 0;
+        if 1000 < w {
+            return 0;
+        }
+        for i in 0..w {
+            let mut last: u8 = EMPTY;
+            let mut run: usize = 1;
+            for j in 0..w + 1 {
+                let color = if j == w {
+                    EMPTY
+                } else if horizontal {
+                    self.get(j, i)
+                } else {
+                    self.get(i, j)
+                };
+                if color == last {
+                    run = run.saturating_add(1);
+                } else {
+                    last = color;
+                    if 5 <= run {
+                        total = total.wrapping_add(((run - 2) % 65536) as u16);
+                    }
+                    run = 1;
+                }
+            }
+        }
+        total
+    }
+
+    /// 3 for each square of 2 by 2 modules of one color
+    fn block_penalty(&self) -> u16 {
+        let w = self.width;
+        let mut total: u16 = 0;
+        for i in 0..w.saturating_sub(1) {
+            for j in 0..w.saturating_sub(1) {
+                let this = self.get(i, j);
+                if this == self.get(i + 1, j) && this == self.get(i, j + 1) && this == self.get(i + 1, j + 1) {
+                    total = total.wrapping_add(3);
+                }
+            }
+        }
+        total
+    }
+
+    /// Whether the module at place k of row or column i is dark
+    fn dark_at(&self, horizontal: bool, i: usize, k: usize) -> bool {
+        let module = if horizontal { self.get(k, i) } else { self.get(i, k) };
+        module == DARK || module == DATA_DARK
+    }
+
+    /// 40 for each dark, light, dark, dark, dark, light, dark run that has no dark module in the four places on one side,
+    /// less 360, in 16 bits as in the crate
+    fn finder_penalty(&self, horizontal: bool) -> u16 {
+        let w = self.width;
+        let mut total: u16 = 0;
+        if 1000 < w {
+            return 0;
+        }
+        for i in 0..w {
+            for j in 0..w.saturating_sub(6) {
+                let found = self.dark_at(horizontal, i, j)
+                    && !self.dark_at(horizontal, i, j + 1)
+                    && self.dark_at(horizontal, i, j + 2)
+                    && self.dark_at(horizontal, i, j + 3)
+                    && self.dark_at(horizontal, i, j + 4)
+                    && !self.dark_at(horizontal, i, j + 5)
+                    && self.dark_at(horizontal, i, j + 6);
+                if found {
+                    let mut before = false;
+                    for k in j.saturating_sub(4)..j {
+                        if self.dark_at(horizontal, i, k) {
+                            before = true;
+                        }
+                    }
+                    let mut after = false;
+                    for k in j + 7..j + 11 {
+                        if k < w && self.dark_at(horizontal, i, k) {
+                            after = true;
+                        }
+                    }
+                    if !before || !after {
+                        total = total.wrapping_add(40);
+                    }
+                }
+            }
+        }
+        total.wrapping_sub(360)
+    }
+
+    /// How far the share of dark modules is from half, in steps of half a percent
+    fn balance_penalty(&self) -> u16 {
+        let mut dark: usize = 0;
+        for &m in self.modules.as_slice() {
+            if m == DARK || m == DATA_DARK {
+                dark = dark.wrapping_add(1);
+            }
+        }
+        let count = self.modules.len();
+        if count == 0 {
+            return 100;
+        }
+        let ratio = dark.saturating_mul(200) / count;
+        let difference = if ratio < 100 { 100 - ratio } else { ratio - 100 };
+        (difference % 65536) as u16
+    }
+
+    /// The sum of the four penalties, in 16 bits as in the crate
+    fn total_penalty(&self) -> u16 {
+        let mut total = self.adjacent_penalty(true);
+        total = total.wrapping_add(self.adjacent_penalty(false));
+        total = total.wrapping_add(self.block_penalty());
+        total = total.wrapping_add(self.finder_penalty(true));
+        total = total.wrapping_add(self.finder_penalty(false));
+        total.wrapping_add(self.balance_penalty())
+    }
+
+    /// The canvas with the mask of lowest penalty, the first of them where two are as low
+    pub(crate) fn apply_best_mask(&self) -> Canvas {
+        let mut best = self.clone();
+        best.apply_mask(0);
+        let mut best_score = best.total_penalty();
+        for pattern in 1..8usize {
+            let mut c = self.clone();
+            c.apply_mask(pattern);
+            let score = c.total_penalty();
+            if score < best_score {
+                best = c;
+                best_score = score;
+            }
+        }
+        best
+    }
+
+    /// Whether each module is dark, row by row
+    pub(crate) fn dark_modules(&self) -> Vec<bool> {
+        let mut out: Vec<bool> = Vec::new();
+        for &m in self.modules.as_slice() {
+            out.push(m == DARK || m == DATA_DARK);
+        }
+        out
+    }
+}

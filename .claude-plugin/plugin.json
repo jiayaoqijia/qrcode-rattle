@@ -1,0 +1,12 @@
+{
+  "name": "qrcode-rattle",
+  "version": "0.1.0",
+  "description": "Use qrcode-rattle, QR codes of versions 1 to 40 in Rattle, with the error correction and the bits of the data proved against the standard.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/qrcode-rattle",
+  "repository": "https://github.com/jiayaoqijia/qrcode-rattle"
+}

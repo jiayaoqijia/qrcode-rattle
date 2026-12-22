@@ -1,0 +1,127 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Splitting the data into segments, by the crate's state machine over the classes of bytes, and joining neighbours
+//! where one segment takes fewer bits than two.
+
+use crate::tables::{ACTION, NEXT_STATE};
+use crate::types::Mode;
+
+/// A part of the data, from `begin` up to `end`, in one mode
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub mode: Mode,
+    pub begin: usize,
+    pub end: usize,
+}
+
+impl Segment {
+    /// The number of bits that the segment takes in a normal version, with its header
+    pub fn encoded_len(&self, v: usize) -> usize {
+        let byte_size = self.end.saturating_sub(self.begin);
+        let chars_count = match self.mode {
+            Mode::Kanji => byte_size / 2,
+            _ => byte_size,
+        };
+        let length_bits = self.mode.length_bits(v);
+        self.mode.data_bits(chars_count).saturating_add(4 + length_bits)
+    }
+}
+
+/// The class of a byte, as the state machine reads it
+fn class(c: u8) -> usize
+    ensures { result < 10 }
+{
+    if c == 0x20 || c == 0x24 || c == 0x25 || c == 0x2a || c == 0x2b || (0x2d <= c && c <= 0x2f) || c == 0x3a {
+        1
+    } else if 0x30 <= c && c <= 0x39 {
+        2
+    } else if 0x41 <= c && c <= 0x5a {
+        3
+    } else if 0x81 <= c && c <= 0x9f {
+        4
+    } else if 0xe0 <= c && c <= 0xea {
+        5
+    } else if c == 0xeb {
+        6
+    } else if c == 0x40 || (0x5b <= c && c <= 0x7e) || c == 0x80 || (0xa0 <= c && c <= 0xbf) {
+        7
+    } else if (0xc0 <= c && c <= 0xdf) || (0xec <= c && c <= 0xfc) {
+        8
+    } else {
+        9
+    }
+}
+
+/// The segments of the data, as the crate's parser finds them
+pub(crate) fn parse(data: &[u8]) -> Vec<Segment> {
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut state: usize = 0;
+    let mut begin: usize = 0;
+    let mut i: usize = 0;
+    'bytes: while i <= data.len() {
+        let ecs = if i < data.len() { class(data[i]) } else { 0 };
+        let at = state + ecs;
+        let (next, action) = if at < 70 { (NEXT_STATE[at] as usize, ACTION[at]) } else { (0, 0) };
+        state = if next <= 60 { next } else { 0 };
+        let mode = match action {
+            1 => Some(Mode::Numeric),
+            2 => Some(Mode::Alphanumeric),
+            3 => Some(Mode::Byte),
+            4 => Some(Mode::Kanji),
+            5 => {
+                let next_begin = i.saturating_sub(1);
+                if begin == next_begin {
+                    Some(Mode::Byte)
+                } else {
+                    segments.push(Segment { mode: Mode::Kanji, begin, end: next_begin });
+                    segments.push(Segment { mode: Mode::Byte, begin: next_begin, end: i });
+                    begin = i;
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(m) = mode {
+            segments.push(Segment { mode: m, begin, end: i });
+            begin = i;
+        }
+        i += 1;
+    }
+    segments
+}
+
+/// The segments, with each one joined to the one before where that takes no more bits, as the crate's optimizer does
+pub(crate) fn optimize(segments: &Vec<Segment>, v: usize) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    if segments.len() == 0 {
+        return out;
+    }
+    let mut last = segments[0];
+    let mut last_size = last.encoded_len(v);
+    for k in 1..segments.len() {
+        let segment = segments[k];
+        let size = segment.encoded_len(v);
+        let joined = Segment { mode: last.mode.max(segment.mode), begin: last.begin, end: segment.end };
+        let joined_size = joined.encoded_len(v);
+        if joined_size <= last_size.saturating_add(size) {
+            last = joined;
+            last_size = joined_size;
+        } else {
+            out.push(last);
+            last = segment;
+            last_size = size;
+        }
+    }
+    out.push(last);
+    out
+}
+
+/// The number of bits that the segments take, with their headers
+pub(crate) fn total_encoded_len(segments: &Vec<Segment>, v: usize) -> usize {
+    let mut total: usize = 0;
+    for k in 0..segments.len() {
+        total = total.saturating_add(segments[k].encoded_len(v));
+    }
+    total
+}

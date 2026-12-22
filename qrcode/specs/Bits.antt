@@ -1,0 +1,54 @@
+-- Copyright 2026 The qrcode-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The bits of a segment of data (ISO/IEC 18004, 7.4): a mode indicator of 4 bits, the number of characters, then
+-- the characters. A bit is 0 or 1, and a number is written highest bit first.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    List, [], cond, eqb, leb, ltb, ◌&&◌, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌∷◌, ◌++◌
+from native.List use get_or
+
+-- The low n bits of x, highest first
+abbrev pub to_bits : ℕ → ℕ → List ℕ
+to_bits zero x = []
+to_bits (suc n) x = [ x / 2 ^ n % 2 ] ++ to_bits n x
+
+-- The number of bits of the character count in mode m (0 numeric, 1 alphanumeric, 2 byte, 3 kanji) and version v
+abbrev pub length_bits : ℕ → ℕ → ℕ
+length_bits m v =
+    get_or (cond (leb v 9) [ 10, 9, 8, 8 ] (cond (leb v 26) [ 12, 11, 16, 10 ] [ 14, 13, 16, 12 ])) m 0
+
+-- The mode indicator 0001, 0010, 0100 or 1000, then the count in `width` bits
+abbrev pub header : ℕ → ℕ → ℕ → List ℕ
+header m width count = to_bits 4 (2 ^ m) ++ to_bits width count
+
+-- The value of a digit, a byte from 48 to 57
+abbrev pub digit : ℕ → ℕ
+digit c = (c + 208) % 256 % 10
+
+-- Three digits at a time in 10 bits, and the last one or two in 4 or 7
+abbrev pub numeric : List ℕ → List ℕ
+numeric [] = []
+numeric (a ∷ []) = to_bits 4 (digit a)
+numeric (a ∷ b ∷ []) = to_bits 7 (digit a * 10 + digit b)
+numeric (a ∷ b ∷ c ∷ rest) = to_bits 10 (digit a * 100 + digit b * 10 + digit c) ++ numeric rest
+
+-- The value of a character of the alphanumeric mode: 0-9, A-Z, then space $ % * + - . / :
+abbrev pub alphanumeric_digit : ℕ → ℕ
+alphanumeric_digit c =
+    cond (leb 48 c && leb c 57) (c - 48)
+    (cond (leb 65 c && leb c 90) (c - 65 + 10)
+    (cond (eqb c 32) 36 (cond (eqb c 36) 37 (cond (eqb c 37) 38 (cond (eqb c 42) 39 (cond (eqb c 43) 40
+    (cond (eqb c 45) 41 (cond (eqb c 46) 42 (cond (eqb c 47) 43 (cond (eqb c 58) 44 0))))))))))
+
+-- Two characters at a time in 11 bits, and the last one in 6
+abbrev pub alphanumeric : List ℕ → List ℕ
+alphanumeric [] = []
+alphanumeric (a ∷ []) = to_bits 6 (alphanumeric_digit a)
+alphanumeric (a ∷ b ∷ rest) = to_bits 11 (alphanumeric_digit a * 45 + alphanumeric_digit b) ++ alphanumeric rest
+
+-- Each byte in 8 bits
+abbrev pub bytes : List ℕ → List ℕ
+bytes [] = []
+bytes (b ∷ rest) = to_bits 8 b ++ bytes rest

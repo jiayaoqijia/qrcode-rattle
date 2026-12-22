@@ -1,0 +1,176 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The types of the crate: errors, colors, levels of error correction, versions and modes.
+
+use std::fmt::{self, Display, Formatter};
+
+/// What went wrong
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QrError {
+    /// The data doesn't fit in a QR code, or not in the version asked for.
+    DataTooLong,
+    /// The version isn't one of 1 to 40.
+    InvalidVersion,
+    /// The version can't hold this kind of data.
+    UnsupportedCharacterSet,
+    /// An ECI designator above 999,999.
+    InvalidEciDesignator,
+    /// Data that the chosen mode can't write.
+    InvalidCharacter,
+}
+
+impl Display for QrError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            QrError::DataTooLong => f.write_str("data too long"),
+            QrError::InvalidVersion => f.write_str("invalid version"),
+            QrError::UnsupportedCharacterSet => f.write_str("unsupported character set"),
+            QrError::InvalidEciDesignator => f.write_str("invalid ECI designator"),
+            QrError::InvalidCharacter => f.write_str("invalid character"),
+        }
+    }
+}
+
+/// The color of a module
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Color {
+    Light,
+    Dark,
+}
+
+/// How much of the code can be lost and still read: about 7, 15, 25 and 30 percent
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EcLevel {
+    L,
+    M,
+    Q,
+    H,
+}
+
+impl EcLevel {
+    pub(crate) fn index(self) -> usize
+        ensures { result < 4 }
+    {
+        match self {
+            EcLevel::L => 0,
+            EcLevel::M => 1,
+            EcLevel::Q => 2,
+            EcLevel::H => 3,
+        }
+    }
+}
+
+/// The size of a QR code. Only the normal versions 1 to 40 are drawn here; a Micro QR code gives `InvalidVersion`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    Normal(i16),
+    Micro(i16),
+}
+
+impl Version {
+    /// The number of a normal version from 1 to 40, else 0
+    pub(crate) fn number(self) -> usize
+        ensures { result ≤ 40 }
+    {
+        match self {
+            Version::Normal(v) => {
+                if 1 <= v && v <= 40 {
+                    v as usize
+                } else {
+                    0
+                }
+            }
+            Version::Micro(_) => 0,
+        }
+    }
+
+    /// The number of modules on a side: 4 v + 17, and 2 v + 9 for Micro QR codes
+    pub fn width(self) -> i16 {
+        match self {
+            Version::Normal(v) => {
+                if -1000 <= v && v <= 1000 {
+                    v * 4 + 17
+                } else {
+                    0
+                }
+            }
+            Version::Micro(v) => {
+                if -1000 <= v && v <= 1000 {
+                    v * 2 + 9
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// Whether this is a Micro QR code
+    pub fn is_micro(self) -> bool {
+        match self {
+            Version::Normal(_) => false,
+            Version::Micro(_) => true,
+        }
+    }
+}
+
+/// How a segment of data is written
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Numeric,
+    Alphanumeric,
+    Byte,
+    Kanji,
+}
+
+impl Mode {
+    /// The number of bits that give the length of a segment, for a normal version from 1 to 40
+    pub(crate) fn length_bits(self, v: usize) -> usize
+        ensures { result ≤ 16 }
+    {
+        if v <= 9 {
+            match self {
+                Mode::Numeric => 10,
+                Mode::Alphanumeric => 9,
+                Mode::Byte => 8,
+                Mode::Kanji => 8,
+            }
+        } else if v <= 26 {
+            match self {
+                Mode::Numeric => 12,
+                Mode::Alphanumeric => 11,
+                Mode::Byte => 16,
+                Mode::Kanji => 10,
+            }
+        } else {
+            match self {
+                Mode::Numeric => 14,
+                Mode::Alphanumeric => 13,
+                Mode::Byte => 16,
+                Mode::Kanji => 12,
+            }
+        }
+    }
+
+    /// The number of bits that `count` characters take, without the header; it stops at `usize::MAX`
+    pub(crate) fn data_bits(self, count: usize) -> usize {
+        match self {
+            Mode::Numeric => count.saturating_mul(10).div_ceil(3),
+            Mode::Alphanumeric => count.saturating_mul(11).div_ceil(2),
+            Mode::Byte => count.saturating_mul(8),
+            Mode::Kanji => count.saturating_mul(13),
+        }
+    }
+
+    /// The mode that can write both: the larger, and `Byte` for kanji with digits or letters
+    pub fn max(self, other: Mode) -> Mode {
+        match (self, other) {
+            (Mode::Numeric, Mode::Numeric) => Mode::Numeric,
+            (Mode::Numeric, Mode::Alphanumeric) => Mode::Alphanumeric,
+            (Mode::Alphanumeric, Mode::Numeric) => Mode::Alphanumeric,
+            (Mode::Alphanumeric, Mode::Alphanumeric) => Mode::Alphanumeric,
+            (Mode::Kanji, Mode::Kanji) => Mode::Kanji,
+            _ => Mode::Byte,
+        }
+    }
+}

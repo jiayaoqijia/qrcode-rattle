@@ -1,0 +1,36 @@
+// Copyright 2026 The qrcode-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+// Draws a QR code for a link as text, writes it as SVG, and shows the bytes of error correction of its first block.
+#![targets("x86_64-linux")]
+
+use qrcode::ec::create_error_correction_code;
+use qrcode::{EcLevel, QrCode, Version};
+
+#[unconfined]
+fn main() {
+    let link: &[u8] = b"https://github.com/kennytm/qrcode-rust";
+    let code = match QrCode::with_error_correction_level(link, EcLevel::Q) {
+        Ok(code) => code,
+        Err(error) => {
+            println!("no code: {}", error);
+            return;
+        }
+    };
+    let version = match code.version() {
+        Version::Normal(v) => v,
+        Version::Micro(v) => v,
+    };
+    println!("version {}, {} modules a side, {} bytes can be wrong", version, code.width(), code.max_allowed_errors());
+    let text = code.render_text().dark_color("##").light_color("  ").quiet_zone(false).build();
+    println!("{}", text);
+    let svg = code.render_svg().min_dimensions(200, 200).build();
+    println!("an SVG picture of {} bytes", svg.len());
+    let block: &[u8] = b"Hello, world!";
+    let ec = create_error_correction_code(block, 10);
+    print!("error correction of \"Hello, world!\":");
+    for b in ec.as_slice() {
+        print!(" {}", b);
+    }
+    println!();
+}
