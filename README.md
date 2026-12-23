@@ -75,7 +75,7 @@ let svg = code.render_svg().min_dimensions(200, 200).build();                   
 | The generator polynomial is that product, worked out in the code and not read from a table | **Proved** |
 | `push_numeric_data`, `push_alphanumeric_data` and `push_byte_data` write the mode indicator, the length in the number of bits of the version, and the characters in 10, 7 and 4 bits, 11 and 6 bits, and 8 bits, as [`qrcode/specs/Bits.antt`](qrcode/specs/Bits.antt) defines them, where they succeed; an error is `DataTooLong` | **Proved**, for every segment and version |
 | The arithmetic of GF(256) is that of the polynomial 0x11d | **Proved**, in reed-solomon-erasure-rattle, and copied here with its proofs |
-| Nothing panics or overflows, in every function | **Proved** |
+| Every function of the library ends, and nothing panics or overflows (`#![total]` at the crate root) | **Proved** |
 | It gives the same codes, bits, texts and pictures as the Rust crate, in 69,000 cases | **Tested** |
 | It takes 3.5 times as long as the Rust crate for the error correction of a block, and less time to make a whole code and to write it as text | **Measured**, on one machine |
 
@@ -187,7 +187,7 @@ flowchart LR
 | `push_alphanumeric_data` | The indicator 0010, the length, then two characters at a time as 45 a + b in 11 bits and the last one in 6 |
 | `push_byte_data` | The indicator 0100, the length in 8 or 16 bits, then each byte in 8 bits |
 | The field's `mul`, `power` and `log` | The product, the power of α and the logarithm, from reed-solomon-erasure-rattle |
-| Everything else | That it ends where it returns, without overflow or an index out of bounds |
+| Everything else | That it ends, without a panic, an overflow or an index out of bounds |
 
 The bits of a value are proved as a list of 0s and 1s, before they are packed into bytes; the packing, the
 terminator and the padding are tested.

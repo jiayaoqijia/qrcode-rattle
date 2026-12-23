@@ -8,6 +8,7 @@
 //! `specs/Lib.antt` says what the error correction and the bits of the data are.
 
 #![targets("x86_64-linux")]
+#![total]
 
 mod bits;
 mod canvas;
