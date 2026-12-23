@@ -22,8 +22,9 @@ in the width that the version gives the mode, and the characters, highest bit fi
 `DataTooLong`; when it comes is tested, not proved. A bit is kept as a list item, 0 or 1, before the bits are packed
 into bytes.
 
-**Nothing panics, nothing overflows, and no index is out of bounds,** in every function of the library, also those that
-are only tested.
+**Every call ends, nothing panics, nothing overflows, and no index is out of bounds,** in every function of the library,
+also those that are only tested. The crate root has `#![total]`, so no function is left out: each loop has a measure
+that shrinks, and a planted `panic!()` or a loop that doesn't end is refused.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever its input.** Those are the ones in
 `example`, `tests/vector_test` and `bench`. None reads or writes out of bounds, or uses freed or uninitialised memory.
